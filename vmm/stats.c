@@ -69,7 +69,7 @@ static const char *reason_name(int r) {
     }
 }
 
-static const char *port_name(unsigned p) {
+const char *stats_port_name(unsigned p) {
     switch (p) {
     case 0x3f8: return "serial data";
     case 0x3fd: return "serial line status";
@@ -83,6 +83,13 @@ static const char *port_name(unsigned p) {
     }
     if (p >= 0x3f8 && p < 0x400) return "serial (other register)";
     return "unknown device";
+}
+
+const char *stats_reason_name(int r, char *buf, size_t n) {
+    const char *name = reason_name(r);
+    if (name) return name;
+    snprintf(buf, n, "reason_%d", r);
+    return buf;
 }
 
 struct port_row { unsigned port; uint64_t in, out; };
@@ -171,7 +178,7 @@ void stats_report(void) {
         fprintf(o, "  %-7s %-26s %10s %10s\n", "port", "device", "IN", "OUT");
         for (size_t i = 0; i < nrows && i < 10; i++)
             fprintf(o, "  0x%04x  %-26s %10llu %10llu\n", rows[i].port,
-                    port_name(rows[i].port), U(rows[i].in), U(rows[i].out));
+                    stats_port_name(rows[i].port), U(rows[i].in), U(rows[i].out));
         free(rows);
     }
     if (g_stats.unhandled_io)

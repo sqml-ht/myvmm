@@ -1,4 +1,4 @@
-// KVM VMM, Day 4: CLI options, configurable RAM, statistics.
+// KVM VMM, Day 5: live dashboard with memory heatmap (dirty page tracking).
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "dashboard.h"
 #include "stats.h"
 #include "vmm.h"
 
@@ -42,7 +43,7 @@
 #define PTE_RW (1ull << 1)
 #define PTE_PS (1ull << 7) // 2 MiB page (in a PD entry)
 
-static void die(const char *msg) { perror(msg); exit(1); }
+static void die(const char *msg) { dashboard_stop(); perror(msg); exit(1); }
 
 // Tell the vCPU which CPU features it has: pass through what the host supports.
 static void setup_cpuid(int kvm, int vcpu) {
@@ -129,8 +130,9 @@ static void handle_io(struct kvm_run *run, uint8_t *mem, uint64_t mem_size) {
                       platform_pio(port, is_write, &val);
         if (!handled) {
             STAT_INC(unhandled_io);
-            fprintf(stderr, "[vmm] unhandled %s port 0x%x\n",
-                    is_write ? "write to" : "read from", port);
+            if (!dashboard_active())      // (the dashboard shows this counter instead)
+                fprintf(stderr, "[vmm] unhandled %s port 0x%x\n",
+                        is_write ? "write to" : "read from", port);
             val = 0xffffffff;
         }
         if (!is_write) {
@@ -138,6 +140,16 @@ static void handle_io(struct kvm_run *run, uint8_t *mem, uint64_t mem_size) {
             memcpy(data, &val, sz);
         }
     }
+}
+
+// Called by the dashboard to fetch-and-clear the "pages the guest wrote" bitmap.
+static int get_dirty_log(void *ctx, uint64_t *bitmap, size_t nwords) {
+    (void)nwords;
+    struct kvm_dirty_log log;
+    memset(&log, 0, sizeof log);
+    log.slot = 0;
+    log.dirty_bitmap = bitmap;
+    return ioctl((int)(intptr_t)ctx, KVM_GET_DIRTY_LOG, &log);
 }
 
 static void usage(FILE *o, const char *prog) {
@@ -148,7 +160,7 @@ static void usage(FILE *o, const char *prog) {
         "  -g, --guest FILE       guest binary to run (or give it as the last argument)\n"
         "  -d, --disk FILE        disk image for the virtual disk (see scripts/mkdisk.sh)\n"
         "  -m, --mem MiB          guest RAM size, %d..%d (default %d)\n"
-        "      --dashboard        live dashboard (coming on Day 5)\n"
+        "      --dashboard        live ncurses dashboard: console, stats, memory heatmap\n"
         "      --no-stats         do not print the statistics report on exit\n"
         "      --stats-json FILE  also write the statistics as JSON\n"
         "  -h, --help             show this help\n"
@@ -205,8 +217,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "error: cannot open disk image '%s' (run scripts/mkdisk.sh)\n", disk_path);
         return 1;
     }
-    if (dashboard)
-        fprintf(stderr, "[vmm] note: --dashboard is not implemented yet (Day 5)\n");
+    if (dashboard && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))) {
+        fprintf(stderr, "error: --dashboard needs an interactive terminal (stdin and stdout must be a TTY)\n");
+        return 1;
+    }
 
     uint64_t mem_size = (uint64_t)mem_mib << 20;
 
@@ -222,7 +236,9 @@ int main(int argc, char **argv) {
                         MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (mem == MAP_FAILED) die("mmap guest memory");
     struct kvm_userspace_memory_region region = {
-        .slot = 0, .guest_phys_addr = 0, .memory_size = mem_size,
+        .slot = 0,
+        .flags = dashboard ? KVM_MEM_LOG_DIRTY_PAGES : 0,   // dirty tracking feeds the heatmap
+        .guest_phys_addr = 0, .memory_size = mem_size,
         .userspace_addr = (uintptr_t)mem,
     };
     if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) < 0) die("KVM_SET_USER_MEMORY_REGION");
@@ -243,38 +259,56 @@ int main(int argc, char **argv) {
     // (registered in serial_init), then the statistics are printed.
     stats_configure(print_stats, json_path);
     atexit(stats_report);
-    serial_init();
+    if (dashboard) serial_enable_dashboard(); else serial_init();
     setup_cpuid(kvm, vcpu);
     setup_long_mode(vcpu, mem, mem_size);
 
     // ---- the run loop ----
     stats_start(mem_mib);
+    if (dashboard) {
+        struct dash_config dc = {
+            .mem_size = mem_size, .get_dirty = get_dirty_log, .ctx = (void *)(intptr_t)vm,
+            .guest_name = guest_path, .disk_name = disk_path,
+        };
+        if (dashboard_start(&dc) != 0) { fprintf(stderr, "error: cannot start the dashboard\n"); return 1; }
+    }
     for (;;) {
+        if (g_quit_requested) {
+            dashboard_stop();
+            printf("[vmm] quit requested\n");
+            return 0;
+        }
         uint64_t t0 = now_ns();
         int rc = ioctl(vcpu, KVM_RUN, 0);
         uint64_t t1 = now_ns();
         if (rc < 0 && errno != EINTR) die("KVM_RUN");
         stats_record_exit(rc < 0 ? KVM_EXIT_INTR : (int)run->exit_reason, t1 - t0);
-        if (rc < 0) continue;
+        if (rc < 0) continue;            // interrupted by a signal: re-check g_quit_requested
 
         switch (run->exit_reason) {
         case KVM_EXIT_HLT:
+            dashboard_wait_for_key(" Guest halted. Press any key to leave the dashboard (statistics follow).");
+            dashboard_stop();
             printf("[vmm] guest halted cleanly\n");
             return 0;
         case KVM_EXIT_IO:
             handle_io(run, mem, mem_size);
             break;
         case KVM_EXIT_FAIL_ENTRY:
+            dashboard_stop();
             fprintf(stderr, "[vmm] entry failed, reason 0x%llx\n",
                     (unsigned long long)run->fail_entry.hardware_entry_failure_reason);
             return 1;
         case KVM_EXIT_INTERNAL_ERROR:
+            dashboard_stop();
             fprintf(stderr, "[vmm] internal error, suberror %u\n", run->internal.suberror);
             return 1;
         case KVM_EXIT_SHUTDOWN:
+            dashboard_stop();
             fprintf(stderr, "[vmm] guest shutdown (triple fault?)\n");
             return 1;
         default:
+            dashboard_stop();
             fprintf(stderr, "[vmm] unhandled exit reason %d\n", run->exit_reason);
             return 1;
         }

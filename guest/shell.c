@@ -1,4 +1,4 @@
-// The guest's mini shell: help, echo, info, disk, memtest, halt.
+// The guest's mini shell: help, echo, info, disk, memtest, memwalk, halt.
 #include "guest.h"
 
 #define PAGE_SIZE 4096
@@ -95,6 +95,23 @@ static void cmd_memtest(char *args) {
     print("memtest: %u pages verified, %u errors\n", pages, errors);
 }
 
+// ---- memwalk: like memtest, but slow, so the dashboard heatmap visibly sweeps ----
+static void cmd_memwalk(char *args) {
+    uint32_t pages = 1024;
+    char *t = next_token(&args);
+    uint32_t max = (uint32_t)((ram_bytes() - STACK_RESERVE - TEST_BASE) / PAGE_SIZE);
+    if (t && !parse_uint(t, &pages)) { print("usage: memwalk [pages]\n"); return; }
+    if (pages == 0 || pages > max) { print("pages must be 1..%u\n", max); return; }
+
+    volatile uint64_t *mem = (volatile uint64_t *)TEST_BASE;
+    print("memwalk: touching %u pages one by one (watch the heatmap)\n", pages);
+    for (uint32_t p = 0; p < pages; p++) {
+        mem[(uint64_t)p * (PAGE_SIZE / 8)] = p;            // dirty one page
+        for (int i = 0; i < 400; i++) (void)inl(PLAT_EXITS); // slow down: each read is a VM exit
+    }
+    print("memwalk: done\n");
+}
+
 static void cmd_info(void) {
     print("RAM        : %u MiB\n", inl(PLAT_MEM_MIB));
     print("disk       : %u sectors\n", inl(DISK_CAPACITY));
@@ -110,6 +127,7 @@ static void cmd_help(void) {
           "  disk write <sector> <text>   write text to a sector\n"
           "  disk read <sector>           read a sector back\n"
           "  memtest [pages]              write+verify guest RAM (default 256 pages)\n"
+          "  memwalk [pages]              touch pages slowly (for the dashboard heatmap)\n"
           "  halt                         stop the VM\n");
 }
 
@@ -130,6 +148,7 @@ void guest_main(void) {
         else if (!strcmp(cmd, "info"))    cmd_info();
         else if (!strcmp(cmd, "disk"))    cmd_disk(p);
         else if (!strcmp(cmd, "memtest")) cmd_memtest(p);
+        else if (!strcmp(cmd, "memwalk")) cmd_memwalk(p);
         else if (!strcmp(cmd, "halt") || !strcmp(cmd, "exit")) break;
         else print("unknown command '%s' (try 'help')\n", cmd);
     }

@@ -35,6 +35,9 @@ OUT=$(./build/vmm /nonexistent.bin 2>&1);                check "unreadable guest
 OUT=$(./build/vmm --disk /nonexistent.img build/guest.bin 2>&1)
 check "missing disk image"      "cannot open disk image" "$OUT"
 
+OUT=$(./build/vmm --dashboard build/guest.bin </dev/null 2>&1)
+check "--dashboard needs a TTY"  "needs an interactive terminal" "$OUT"
+
 echo "== guest shell =="
 OUT=$(vm 'echo hello world\nhalt\n')
 check "boots and echoes"        "hello world" "$OUT"
@@ -54,6 +57,8 @@ OUT=$(vm 'info\nhalt\n')
 check "default RAM is 16 MiB"   "RAM        : 16 MiB" "$OUT"
 OUT=$(vm 'memtest 512\nhalt\n')
 check "memtest passes"          "512 pages verified, 0 errors" "$OUT"
+OUT=$(vm 'memwalk 50\nhalt\n')
+check "memwalk runs"            "memwalk: done" "$OUT"
 OUT=$(vm 'memtest 5000\nhalt\n')
 check "16 MiB limits memtest"   "pages must be 1..3072" "$OUT"
 OUT=$(vm 'info\nmemtest 5000\nhalt\n' --mem 32)

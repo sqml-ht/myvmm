@@ -1,5 +1,6 @@
 #ifndef STATS_H
 #define STATS_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define MAX_EXIT_REASONS 64
@@ -39,6 +40,8 @@ uint64_t now_ns(void);
 void stats_start(uint64_t mem_mib);             // call right before the run loop
 void stats_record_exit(int reason, uint64_t ns_in_guest);
 void stats_configure(int print_report, const char *json_path);
+const char *stats_port_name(unsigned port);
+const char *stats_reason_name(int reason, char *buf, size_t n);
 void stats_report(void);                        // register with atexit()
 
 #endif

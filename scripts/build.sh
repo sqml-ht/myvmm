@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 
 # --- VMM (a normal Linux program) ---
-gcc -Wall -Wextra -O2 -o build/vmm vmm/*.c
+gcc -Wall -Wextra -O2 -pthread -o build/vmm vmm/*.c -lncurses
 
 # --- Guest (freestanding: no libc, no SSE, no red zone, no PIE) ---
 GFLAGS="-ffreestanding -fno-pic -fno-pie -fno-stack-protector -mno-red-zone \
@@ -20,7 +20,8 @@ for src in guest/*.c; do
 done
 # A flat binary is one RWX blob by design; hide the (harmless) newer-ld warning.
 LDFLAGS=""
-if ld --help | grep -q -- --no-warn-rwx-segments; then LDFLAGS="--no-warn-rwx-segments"; fi
+LD_HELP="$(ld --help 2>&1 || true)"
+case "$LD_HELP" in *--no-warn-rwx-segments*) LDFLAGS="--no-warn-rwx-segments" ;; esac
 ld $LDFLAGS -nostdlib -static -T guest/linker.ld -o build/guest.elf build/start.o $OBJS
 objcopy -O binary build/guest.elf build/guest.bin
 

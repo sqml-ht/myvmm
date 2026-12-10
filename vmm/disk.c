@@ -7,6 +7,7 @@
 //   0x60C  STATUS    read: 0 = OK, else error code
 //   0x610  CAPACITY  read: number of sectors in the disk
 #include "vmm.h"
+#include "stats.h"
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -31,30 +32,40 @@ int disk_open(const char *path) {
     return 0;
 }
 
-static uint32_t disk_command(uint32_t cmd, uint8_t *mem) {
+static uint32_t disk_do(uint32_t cmd, uint8_t *mem, uint64_t mem_size) {
     if (fd < 0) return ST_NO_DISK;
     if (reg_sector >= sectors) return ST_BAD_SECTOR;
-    if ((uint64_t)reg_addr + SECTOR_SIZE > MEM_SIZE) return ST_BAD_ADDR;
+    if ((uint64_t)reg_addr + SECTOR_SIZE > mem_size) return ST_BAD_ADDR;
     off_t off = (off_t)reg_sector * SECTOR_SIZE;
 
     if (cmd == 1) {
-        return pread(fd, mem + reg_addr, SECTOR_SIZE, off) == SECTOR_SIZE
-               ? ST_OK : ST_IO_ERROR;
+        if (pread(fd, mem + reg_addr, SECTOR_SIZE, off) != SECTOR_SIZE) return ST_IO_ERROR;
+        STAT_INC(disk_reads);
+        STAT_ADD(disk_read_bytes, SECTOR_SIZE);
+        return ST_OK;
     } else if (cmd == 2) {
         if (pwrite(fd, mem + reg_addr, SECTOR_SIZE, off) != SECTOR_SIZE)
             return ST_IO_ERROR;
         fsync(fd);
+        STAT_INC(disk_writes);
+        STAT_ADD(disk_write_bytes, SECTOR_SIZE);
         return ST_OK;
     }
     return ST_BAD_CMD;
 }
 
-int disk_pio(uint16_t port, int is_write, uint32_t *val, uint8_t *mem) {
+static uint32_t disk_command(uint32_t cmd, uint8_t *mem, uint64_t mem_size) {
+    uint32_t st = disk_do(cmd, mem, mem_size);
+    if (st != ST_OK) STAT_INC(disk_errors);
+    return st;
+}
+
+int disk_pio(uint16_t port, int is_write, uint32_t *val, uint8_t *mem, uint64_t mem_size) {
     if (port < DISK_BASE || port >= DISK_BASE + 0x14) return 0;
     switch (port - DISK_BASE) {
     case 0x00: if (is_write) reg_sector = *val; else *val = reg_sector; break;
     case 0x04: if (is_write) reg_addr = *val;   else *val = reg_addr;   break;
-    case 0x08: if (is_write) reg_status = disk_command(*val, mem); else *val = 0; break;
+    case 0x08: if (is_write) reg_status = disk_command(*val, mem, mem_size); else *val = 0; break;
     case 0x0c: if (!is_write) *val = reg_status; break;
     case 0x10: if (!is_write) *val = (uint32_t)sectors; break;
     default:   if (!is_write) *val = 0;

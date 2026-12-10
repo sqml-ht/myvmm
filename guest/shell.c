@@ -1,9 +1,11 @@
-// The guest's mini shell: help, echo, disk, memtest, halt.
+// The guest's mini shell: help, echo, info, disk, memtest, halt.
 #include "guest.h"
 
 #define PAGE_SIZE 4096
-#define TEST_BASE 0x200000ul     // memtest region: 2 MiB ... 14 MiB
-#define TEST_END  0xE00000ul     // (stack lives at the top of the 16 MiB)
+#define TEST_BASE 0x200000ul     // memtest region starts at 2 MiB ...
+#define STACK_RESERVE 0x200000ul // ... and stops 2 MiB below the top of RAM (the stack)
+
+static uint64_t ram_bytes(void) { return (uint64_t)inl(PLAT_MEM_MIB) << 20; }
 
 static uint8_t sector_buf[SECTOR_SIZE] __attribute__((aligned(16)));
 
@@ -73,7 +75,7 @@ static void cmd_disk(char *args) {
 static void cmd_memtest(char *args) {
     uint32_t pages = 256;
     char *t = next_token(&args);
-    uint32_t max = (TEST_END - TEST_BASE) / PAGE_SIZE;
+    uint32_t max = (uint32_t)((ram_bytes() - STACK_RESERVE - TEST_BASE) / PAGE_SIZE);
     if (t && !parse_uint(t, &pages)) { print("usage: memtest [pages]\n"); return; }
     if (pages == 0 || pages > max) { print("pages must be 1..%u\n", max); return; }
 
@@ -93,10 +95,17 @@ static void cmd_memtest(char *args) {
     print("memtest: %u pages verified, %u errors\n", pages, errors);
 }
 
+static void cmd_info(void) {
+    print("RAM        : %u MiB\n", inl(PLAT_MEM_MIB));
+    print("disk       : %u sectors\n", inl(DISK_CAPACITY));
+    print("VM exits   : %u so far (each one = the guest asking the host for help)\n", inl(PLAT_EXITS));
+}
+
 static void cmd_help(void) {
     print("commands:\n"
           "  help                         show this list\n"
           "  echo <text>                  print text\n"
+          "  info                         RAM size, disk size, VM exit counter\n"
           "  disk info                    show disk size\n"
           "  disk write <sector> <text>   write text to a sector\n"
           "  disk read <sector>           read a sector back\n"
@@ -118,6 +127,7 @@ void guest_main(void) {
 
         if      (!strcmp(cmd, "help"))    cmd_help();
         else if (!strcmp(cmd, "echo"))    print("%s\n", skip_spaces(p));
+        else if (!strcmp(cmd, "info"))    cmd_info();
         else if (!strcmp(cmd, "disk"))    cmd_disk(p);
         else if (!strcmp(cmd, "memtest")) cmd_memtest(p);
         else if (!strcmp(cmd, "halt") || !strcmp(cmd, "exit")) break;

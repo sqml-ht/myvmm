@@ -18,7 +18,10 @@ for src in guest/*.c; do
     gcc $GFLAGS -c "$src" -o "$obj"
     OBJS="$OBJS $obj"
 done
-ld -nostdlib -static -T guest/linker.ld -o build/guest.elf build/start.o $OBJS
+# A flat binary is one RWX blob by design; hide the (harmless) newer-ld warning.
+LDFLAGS=""
+if ld --help | grep -q -- --no-warn-rwx-segments; then LDFLAGS="--no-warn-rwx-segments"; fi
+ld $LDFLAGS -nostdlib -static -T guest/linker.ld -o build/guest.elf build/start.o $OBJS
 objcopy -O binary build/guest.elf build/guest.bin
 
 echo "Build OK -> build/vmm, build/guest.bin ($(stat -c %s build/guest.bin) bytes)"

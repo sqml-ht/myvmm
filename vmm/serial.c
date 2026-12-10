@@ -3,6 +3,7 @@
 //  - host keystrokes              -> guest reads them from 0x3F8
 //  - LSR (0x3FD) bit0 = data ready, bit5 = transmitter empty
 #include "vmm.h"
+#include "stats.h"
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -66,12 +67,13 @@ int serial_pio(uint16_t port, int is_write, uint32_t *val) {
     unsigned off = port - SERIAL_BASE;
 
     if (is_write) {
-        if (off == 0) { putchar(*val & 0xff); fflush(stdout); idle_polls = 0; }
+        if (off == 0) { putchar(*val & 0xff); fflush(stdout); idle_polls = 0; STAT_INC(serial_tx_bytes); }
         return 1;                     // other registers: accepted and ignored
     }
     switch (off) {
     case 0:                           // receive buffer
         *val = rx_valid ? (uint32_t)rx_byte : 0;
+        if (rx_valid) STAT_INC(serial_rx_bytes);
         rx_valid = 0;
         break;
     case 5:                           // line status register

@@ -16,6 +16,8 @@
 #define DISK_CMD_READ   1
 #define DISK_CMD_WRITE  2
 #define SECTOR_SIZE     512
+#define PLAT_MEM_MIB    0x620           // RAM size in MiB (read)
+#define PLAT_EXITS      0x624           // VM exits so far (read)
 
 static inline void outb(uint16_t p, uint8_t v)  { __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(p)); }
 static inline uint8_t inb(uint16_t p)           { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }

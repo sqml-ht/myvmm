@@ -1,7 +1,6 @@
-/* Flat binary guest, loaded by the VMM at guest-physical 0x10000 */
+/* Flat binary guest, loaded by the VMM at guest-physical 0x10000.
+   The VMM sets the stack pointer to the top of guest RAM before starting us. */
 ENTRY(_start)
-
-stack_top = 0x1000000;     /* must equal the VMM MEM_SIZE (16 MiB) */
 
 SECTIONS
 {

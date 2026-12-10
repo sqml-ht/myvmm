@@ -5,14 +5,20 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 
 # --- VMM (a normal Linux program) ---
-gcc -Wall -Wextra -O2 -o build/vmm vmm/vmm.c
+gcc -Wall -Wextra -O2 -o build/vmm vmm/*.c
 
 # --- Guest (freestanding: no libc, no SSE, no red zone, no PIE) ---
 GFLAGS="-ffreestanding -fno-pic -fno-pie -fno-stack-protector -mno-red-zone \
-        -mno-sse -mno-mmx -mno-80387 -mcmodel=small -O2 -Wall -Wextra"
+        -mno-sse -mno-mmx -mno-80387 -mcmodel=small -O2 -Wall -Wextra \
+        -fno-tree-loop-distribute-patterns"
 gcc $GFLAGS -c guest/start.S -o build/start.o
-gcc $GFLAGS -c guest/guest.c -o build/guest.o
-ld -nostdlib -static -T guest/linker.ld -o build/guest.elf build/start.o build/guest.o
+OBJS=""
+for src in guest/*.c; do
+    obj="build/guest_$(basename "${src%.c}").o"
+    gcc $GFLAGS -c "$src" -o "$obj"
+    OBJS="$OBJS $obj"
+done
+ld -nostdlib -static -T guest/linker.ld -o build/guest.elf build/start.o $OBJS
 objcopy -O binary build/guest.elf build/guest.bin
 
 echo "Build OK -> build/vmm, build/guest.bin ($(stat -c %s build/guest.bin) bytes)"

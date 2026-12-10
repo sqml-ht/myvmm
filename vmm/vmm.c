@@ -1,5 +1,5 @@
-// KVM VMM, Day 2: boots a guest directly into 64-bit long mode and
-// emulates a minimal 16550-style serial port at 0x3F8.
+// KVM VMM, Day 3: boots a guest into 64-bit long mode, with a serial
+// console (keyboard + screen) and a paravirtual disk.
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kvm.h>
@@ -11,8 +11,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "vmm.h"
+
 // ---- guest physical memory layout -------------------------------------
-#define MEM_SIZE    (4u << 20)   // 4 MiB RAM (guest linker.ld stack_top matches)
 #define GDT_ADDR    0x0500
 #define PML4_ADDR   0x2000
 #define PDPT_ADDR   0x3000
@@ -36,10 +37,6 @@
 #define PTE_P  (1ull << 0)
 #define PTE_RW (1ull << 1)
 #define PTE_PS (1ull << 7) // 2 MiB page (in a PD entry)
-
-// ---- serial port -------------------------------------------------------
-#define SERIAL_BASE 0x3f8
-#define SERIAL_LSR  (SERIAL_BASE + 5)
 
 static void die(const char *msg) { perror(msg); exit(1); }
 
@@ -104,38 +101,45 @@ static void setup_long_mode(int vcpu, uint8_t *mem) {
     if (ioctl(vcpu, KVM_SET_REGS, &regs) < 0) die("KVM_SET_REGS");
 }
 
-// Serial port emulation. Returns the byte the guest reads for IN.
-static uint8_t serial_in(uint16_t port) {
-    if (port == SERIAL_LSR) return 0x60;  // THR empty + transmitter idle
-    return 0;
-}
-static void serial_out(uint16_t port, uint8_t v) {
-    if (port == SERIAL_BASE) { putchar(v); fflush(stdout); }
-    // other registers (baud rate, IER, ...) are accepted and ignored
-}
-
-static void handle_io(struct kvm_run *run) {
+// Dispatch one port-I/O exit to the device models.
+static void handle_io(struct kvm_run *run, uint8_t *mem) {
     uint8_t *data = (uint8_t *)run + run->io.data_offset;
     uint16_t port = run->io.port;
-    int in_serial = port >= SERIAL_BASE && port < SERIAL_BASE + 8;
+    int is_write = (run->io.direction == KVM_EXIT_IO_OUT);
+    uint32_t sz = run->io.size < 4 ? run->io.size : 4;
 
     for (uint32_t i = 0; i < run->io.count; i++, data += run->io.size) {
-        if (!in_serial) {
-            fprintf(stderr, "[vmm] unhandled I/O port 0x%x\n", port);
-            if (run->io.direction == KVM_EXIT_IO_IN) memset(data, 0xff, run->io.size);
-            continue;
+        uint32_t val = 0;
+        if (is_write) memcpy(&val, data, sz);
+
+        int handled = serial_pio(port, is_write, &val) ||
+                      disk_pio(port, is_write, &val, mem);
+        if (!handled) {
+            fprintf(stderr, "[vmm] unhandled %s port 0x%x\n",
+                    is_write ? "write to" : "read from", port);
+            val = 0xffffffff;
         }
-        if (run->io.direction == KVM_EXIT_IO_OUT) {
-            serial_out(port, data[0]);
-        } else {
+        if (!is_write) {
             memset(data, 0, run->io.size);
-            data[0] = serial_in(port);
+            memcpy(data, &val, sz);
         }
     }
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: %s <guest.bin>\n", argv[0]); return 1; }
+    const char *disk_path = NULL, *guest_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--disk") && i + 1 < argc) disk_path = argv[++i];
+        else guest_path = argv[i];
+    }
+    if (!guest_path) {
+        fprintf(stderr, "usage: %s [--disk disk.img] <guest.bin>\n", argv[0]);
+        return 1;
+    }
+    if (disk_path && disk_open(disk_path) < 0) {
+        fprintf(stderr, "cannot open disk image '%s' (run scripts/mkdisk.sh)\n", disk_path);
+        return 1;
+    }
 
     int kvm = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm < 0) die("open /dev/kvm");
@@ -153,7 +157,7 @@ int main(int argc, char **argv) {
     };
     if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) < 0) die("KVM_SET_USER_MEMORY_REGION");
 
-    FILE *f = fopen(argv[1], "rb");
+    FILE *f = fopen(guest_path, "rb");
     if (!f) die("open guest binary");
     size_t n = fread(mem + GUEST_LOAD, 1, MEM_SIZE - GUEST_LOAD, f);
     fclose(f);
@@ -165,6 +169,7 @@ int main(int argc, char **argv) {
     struct kvm_run *run = mmap(NULL, run_size, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu, 0);
     if (run == MAP_FAILED) die("mmap kvm_run");
 
+    serial_init();
     setup_cpuid(kvm, vcpu);
     setup_long_mode(vcpu, mem);
 
@@ -178,7 +183,7 @@ int main(int argc, char **argv) {
             printf("[vmm] guest halted cleanly\n");
             return 0;
         case KVM_EXIT_IO:
-            handle_io(run);
+            handle_io(run, mem);
             break;
         case KVM_EXIT_FAIL_ENTRY:
             fprintf(stderr, "[vmm] entry failed, reason 0x%llx\n",
